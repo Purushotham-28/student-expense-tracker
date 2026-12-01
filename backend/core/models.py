@@ -97,6 +97,10 @@ class Transaction(models.Model):
     amount = models.DecimalField(max_digits=12, decimal_places=2)
     # positive = credit, negative = debit
     is_debit = models.BooleanField(default=True)
+    deduct_from_spend = models.BooleanField(
+        default=False,
+        help_text="When True on a credit transaction, subtracts its amount from the assigned category and overall spent.",
+    )
     payee_name = models.CharField(max_length=255, blank=True)
     upi_id = models.CharField(max_length=255, blank=True)
     remark = models.CharField(max_length=512, blank=True)

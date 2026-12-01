@@ -149,20 +149,33 @@ def process_uploaded_statement(
 
         Transaction.objects.bulk_create(tx_objects, batch_size=500)
 
-        # 5 — Run hybrid categorization on each transaction
+        # 5 — Run hybrid categorization on debits; default credits to Income
         from .categorization_service import categorize_transaction
         for tx in stmt.transactions.all():
             try:
-                # If duplicate, categorize for info but keep duplicate status
-                orig_status = tx.status
                 is_dup = tx.is_duplicate
-                categorize_transaction(tx, save=True)
-                if is_dup:
-                    tx.status = Transaction.ParseStatus.DUPLICATE
-                    tx.is_duplicate = True
-                    tx.save(update_fields=["status", "is_duplicate"])
+                if tx.is_debit:
+                    categorize_transaction(tx, save=True)
+                    if is_dup:
+                        tx.status = Transaction.ParseStatus.DUPLICATE
+                        tx.is_duplicate = True
+                        tx.save(update_fields=["status", "is_duplicate"])
+                else:
+                    tx.category = "Income"
+                    tx.confidence = 1.0
+                    tx.categorization_layer = "credit_default"
+                    tx.deduct_from_spend = False
+                    tx.status = (
+                        Transaction.ParseStatus.DUPLICATE
+                        if is_dup
+                        else Transaction.ParseStatus.AUTO
+                    )
+                    tx.save(update_fields=[
+                        "category", "confidence", "categorization_layer",
+                        "deduct_from_spend", "status",
+                    ])
             except Exception as cat_err:
-                logger.warning("Failed auto-categorizing transaction %s: %s", tx.pk, cat_err)
+                logger.warning("Failed categorizing transaction %s: %s", tx.pk, cat_err)
 
         # 6 — Compute date range from rows
         date_from = min(dates) if dates else None

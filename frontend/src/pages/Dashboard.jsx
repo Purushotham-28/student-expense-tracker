@@ -47,18 +47,33 @@ export default function Dashboard({ userProfile, onOpenBudgetModal }) {
   const [categoryView, setCategoryView] = useState('pie'); // 'pie' | 'bars'
   const [isAddExpenseModalOpen, setIsAddExpenseModalOpen] = useState(false);
 
-  // Month-wise Breakdown state
+  // Month-wise Breakdown & Health Score state
   const [selectedMonthKey, setSelectedMonthKey] = useState('');
   const [availableMonths, setAvailableMonths] = useState([]);
   const [monthBreakdownData, setMonthBreakdownData] = useState(null);
   const [isMonthLoading, setIsMonthLoading] = useState(false);
+  const [healthRefreshKey, setHealthRefreshKey] = useState(0);
+  const selectedMonthKeyRef = React.useRef('');
+  selectedMonthKeyRef.current = selectedMonthKey;
 
   const fetchDashboardData = useCallback(async () => {
     setLoading(true);
     setError('');
     try {
-      const summary = await dashboardService.getSummary();
+      const mKey = selectedMonthKeyRef.current;
+      let summaryParams = {};
+      if (mKey === 'all') {
+        summaryParams = { month: 'all' };
+      } else if (mKey && mKey.endsWith('-all')) {
+        summaryParams = { month: 'all', year: parseInt(mKey.split('-')[0], 10) };
+      } else if (mKey && mKey.includes('-')) {
+        const [y, m] = mKey.split('-');
+        summaryParams = { month: parseInt(m, 10), year: parseInt(y, 10) };
+      }
+
+      const summary = await dashboardService.getSummary(summaryParams);
       setData(summary);
+      setHealthRefreshKey((k) => k + 1);
 
       const today = new Date();
       const currKey = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}`;
@@ -93,6 +108,28 @@ export default function Dashboard({ userProfile, onOpenBudgetModal }) {
   useEffect(() => {
     fetchDashboardData();
   }, [fetchDashboardData]);
+
+  // Refresh dashboard figures when the user updates their budget limit or income
+  const profileBudget = userProfile?.monthly_budget_limit;
+  const profileIncome = userProfile?.monthly_income;
+  const prevProfileBudgetRef = React.useRef(profileBudget);
+  const prevProfileIncomeRef = React.useRef(profileIncome);
+
+  useEffect(() => {
+    const budgetChanged =
+      prevProfileBudgetRef.current !== undefined &&
+      prevProfileBudgetRef.current !== profileBudget;
+    const incomeChanged =
+      prevProfileIncomeRef.current !== undefined &&
+      prevProfileIncomeRef.current !== profileIncome;
+
+    prevProfileBudgetRef.current = profileBudget;
+    prevProfileIncomeRef.current = profileIncome;
+
+    if (budgetChanged || incomeChanged) {
+      fetchDashboardData();
+    }
+  }, [profileBudget, profileIncome, fetchDashboardData]);
 
   const handleSelectMonth = async (mKey) => {
     if (!mKey || mKey === selectedMonthKey) return;
@@ -246,13 +283,11 @@ export default function Dashboard({ userProfile, onOpenBudgetModal }) {
       icon: c.icon,
     }));
 
-  // Bar chart data comparing spent vs budget for active month
+  // Bar chart data showing actual spent per category for active month
   const barData = activeCategoryBreakdown.map((c) => ({
     name: c.category.length > 10 ? c.category.slice(0, 9) + '…' : c.category,
     fullName: c.category,
     Spent: c.spent,
-    Budget: c.budget,
-    pctUsed: c.percent_used,
     color: c.color,
   }));
 
@@ -593,7 +628,7 @@ export default function Dashboard({ userProfile, onOpenBudgetModal }) {
                 onClick={() => setCategoryView('bars')}
                 id="toggle-cat-bars"
               >
-                Budget vs Actual
+                Bar Chart
               </button>
             </div>
           </div>
@@ -688,59 +723,43 @@ export default function Dashboard({ userProfile, onOpenBudgetModal }) {
                       borderRadius: '10px',
                       color: '#fff',
                     }}
-                    formatter={(val, name) => [`₹${Number(val).toLocaleString()}`, name]}
+                    labelFormatter={(_, payload) => payload?.[0]?.payload?.fullName || ''}
+                    formatter={(val) => [`₹${Number(val).toLocaleString()}`, 'Spent']}
                   />
-                  <Legend wrapperStyle={{ fontSize: '0.78rem', paddingTop: '8px' }} />
-                  <Bar dataKey="Spent" fill="#6366f1" radius={[4, 4, 0, 0]} />
-                  <Bar dataKey="Budget" fill="rgba(255,255,255,0.18)" radius={[4, 4, 0, 0]} />
+                  <Bar dataKey="Spent" radius={[4, 4, 0, 0]}>
+                    {barData.map((entry, index) => (
+                      <Cell key={`bar-cell-${index}`} fill={entry.color} />
+                    ))}
+                  </Bar>
                 </BarChart>
               </ResponsiveContainer>
             </div>
           )}
 
-          {/* Category Share List with 80% / 100% threshold indicators */}
-          <div className="category-bars-list">
-            {activeCategoryBreakdown
-              .filter((c) => c.spent > 0 || c.budget > 0)
-              .slice(0, 4)
-              .map((c) => (
-                <div key={c.category} className="cat-bar-item">
-                  <div className="cat-bar-meta">
-                    <span className="cat-bar-left">
-                      <span>{c.icon}</span>
-                      <span>{c.category}</span>
-                      {c.is_exceeded_100 && (
-                        <span style={{ fontSize: '0.7rem', color: '#f87171', fontWeight: 700 }}>
-                          [100%+ EXCEEDED]
-                        </span>
-                      )}
-                      {!c.is_exceeded_100 && c.is_warning_80 && (
-                        <span style={{ fontSize: '0.7rem', color: '#fbbf24', fontWeight: 700 }}>
-                          [80%+ WARNING]
-                        </span>
-                      )}
-                    </span>
-                    <span className="cat-bar-right">
-                      <strong style={{ color: '#f8fafc' }}>₹{c.spent.toLocaleString()}</strong>
-                      <span>/ ₹{c.budget.toLocaleString()}</span>
-                      <span style={{ color: c.is_exceeded_100 ? '#f87171' : c.is_warning_80 ? '#fbbf24' : '#94a3b8' }}>
-                        ({c.percent_used}%)
-                      </span>
-                    </span>
-                  </div>
-                  <div className="cat-bar-track">
-                    <div
-                      className="cat-bar-fill"
-                      style={{
-                        width: `${Math.min(100, c.percent_used)}%`,
-                        backgroundColor: c.is_exceeded_100 ? '#ef4444' : c.is_warning_80 ? '#f59e0b' : c.color,
-                      }}
-                    ></div>
-                    {/* Visual 80% benchmark mark line */}
-                    <div className="cat-bar-threshold" style={{ left: '80%' }} title="80% budget alert mark"></div>
-                  </div>
+          {/* All Categories Spending List (actual amount spent only, no per-category budgets) */}
+          <div className="category-bars-list" id="category-spending-list">
+            {activeCategoryBreakdown.map((c) => (
+              <div key={c.category} className="cat-bar-item">
+                <div className="cat-bar-meta">
+                  <span className="cat-bar-left">
+                    <span>{c.icon}</span>
+                    <span>{c.category}</span>
+                  </span>
+                  <span className="cat-bar-right">
+                    <strong style={{ color: '#f8fafc' }}>₹{c.spent.toLocaleString()}</strong>
+                  </span>
                 </div>
-              ))}
+                <div className="cat-bar-track">
+                  <div
+                    className="cat-bar-fill"
+                    style={{
+                      width: `${Math.min(100, c.percent_of_total || 0)}%`,
+                      backgroundColor: c.color,
+                    }}
+                  ></div>
+                </div>
+              </div>
+            ))}
           </div>
         </div>
 
@@ -908,7 +927,12 @@ export default function Dashboard({ userProfile, onOpenBudgetModal }) {
 
         {/* Financial Health Score Gauge & Tips Card */}
         <div id="financial-health-card-wrap">
-          <FinancialHealthCard />
+          <FinancialHealthCard
+            selectedMonthKey={selectedMonthKey}
+            availableMonths={availableMonths}
+            onSelectMonth={handleSelectMonth}
+            refreshKey={healthRefreshKey}
+          />
         </div>
       </section>
 

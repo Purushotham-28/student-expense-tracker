@@ -140,10 +140,19 @@ CLAUDE_TOOLS = [
     },
     {
         "name": "get_health_score",
-        "description": "Fetches the student's 0-100 Financial Health Score, including savings rate, budget adherence, spending volatility, and tips.",
+        "description": "Fetches the student's 0-100 Financial Health Score for the current or specified month/year, including savings rate, budget adherence, spending volatility, and tips.",
         "input_schema": {
             "type": "object",
-            "properties": {},
+            "properties": {
+                "month": {
+                    "type": "integer",
+                    "description": "Optional calendar month (1-12). Defaults to current month.",
+                },
+                "year": {
+                    "type": "integer",
+                    "description": "Optional 4-digit year (e.g. 2026). Defaults to current year.",
+                },
+            },
         },
     },
 ]
@@ -289,7 +298,11 @@ def execute_chat_tool(user: User, tool_name: str, tool_args: Dict[str, Any]) -> 
             }
 
         elif tool_name == "get_health_score":
-            return get_user_financial_health_score(user=user)
+            return get_user_financial_health_score(
+                user=user,
+                year=tool_args.get("year"),
+                month=tool_args.get("month"),
+            )
 
         else:
             return {"error": f"Unknown tool: '{tool_name}'"}

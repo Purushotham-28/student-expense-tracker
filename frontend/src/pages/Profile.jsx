@@ -167,8 +167,8 @@ export default function Profile({ userProfile, onProfileUpdated, onLogout }) {
                   id="profile-budget"
                   className="form-input"
                   type="number"
-                  step="100"
-                  min="500"
+                  step="any"
+                  min="0.01"
                   placeholder="15000"
                   value={formData.monthly_budget_limit}
                   onChange={(e) => setFormData({ ...formData, monthly_budget_limit: e.target.value })}
@@ -187,7 +187,7 @@ export default function Profile({ userProfile, onProfileUpdated, onLogout }) {
                   id="profile-income"
                   className="form-input"
                   type="number"
-                  step="100"
+                  step="any"
                   min="0"
                   placeholder="25000"
                   value={formData.monthly_income}

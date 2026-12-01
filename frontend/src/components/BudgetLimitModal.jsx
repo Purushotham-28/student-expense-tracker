@@ -1,14 +1,22 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { authService } from '../api';
 
 export default function BudgetLimitModal({ isOpen, onClose, currentBudget, onBudgetUpdated, isOnboarding }) {
-  const [budget, setBudget] = useState(currentBudget > 0 ? currentBudget : '500.00');
+  const [budget, setBudget] = useState(parseFloat(currentBudget) > 0 ? String(currentBudget) : '5000');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
+  useEffect(() => {
+    if (isOpen) {
+      const parsed = parseFloat(currentBudget);
+      setBudget(parsed > 0 ? String(parsed) : '5000');
+      setError('');
+    }
+  }, [isOpen, currentBudget]);
+
   if (!isOpen) return null;
 
-  const presets = [300, 500, 750, 1000];
+  const presets = [1000, 5000, 10000, 15000];
 
   const handleSave = async (e) => {
     e.preventDefault();
@@ -58,15 +66,15 @@ export default function BudgetLimitModal({ isOpen, onClose, currentBudget, onBud
         <form onSubmit={handleSave}>
           <div className="form-group">
             <label className="form-label" htmlFor="budget-input">
-              Monthly Budget Limit ($)
+              Monthly Budget Cap (₹)
             </label>
             <input
               id="budget-input"
               className="form-input"
               style={{ fontSize: '1.25rem', fontWeight: 700 }}
               type="number"
-              step="10"
-              min="1"
+              step="any"
+              min="0.01"
               value={budget}
               onChange={(e) => setBudget(e.target.value)}
               required
@@ -84,7 +92,7 @@ export default function BudgetLimitModal({ isOpen, onClose, currentBudget, onBud
                   key={preset}
                   type="button"
                   className="preset-chip"
-                  onClick={() => setBudget(preset.toFixed(2))}
+                  onClick={() => setBudget(String(preset))}
                   style={{
                     padding: '0.35rem 0.75rem',
                     borderRadius: 'var(--radius-full)',
@@ -94,7 +102,7 @@ export default function BudgetLimitModal({ isOpen, onClose, currentBudget, onBud
                     border: '1px solid var(--border-color)',
                   }}
                 >
-                  ${preset} / mo
+                  ₹{preset.toLocaleString()} / mo
                 </button>
               ))}
             </div>

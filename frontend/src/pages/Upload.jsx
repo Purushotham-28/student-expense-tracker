@@ -2,6 +2,7 @@ import React, { useState, useRef, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { statementService } from '../api';
 import DeleteConfirmationModal from '../components/DeleteConfirmationModal';
+import ParsedStatementBreakdown from '../components/ParsedStatementBreakdown';
 import './Upload.css';
 
 const ACCEPTED_TYPES = [
@@ -322,6 +323,13 @@ export default function Upload() {
               </div>
             )}
 
+            {/* Debit & Credit Split Breakdown for the Newly Parsed Statement */}
+            <ParsedStatementBreakdown
+              statement={result.statement}
+              initialDebits={result.debits || []}
+              initialCredits={result.credits || []}
+            />
+
             <div className="result-actions">
               <button
                 type="button"
@@ -373,6 +381,8 @@ function PastStatements() {
   const [stmtToDelete, setStmtToDelete] = useState(null);
   const [isDeleting, setIsDeleting] = useState(false);
   const [toastMessage, setToastMessage] = useState('');
+  const [inspectedStatement, setInspectedStatement] = useState(null);
+  const [loadingDetailId, setLoadingDetailId] = useState(null);
 
   const loadStatements = useCallback(() => {
     setLoading(true);
@@ -387,6 +397,23 @@ function PastStatements() {
   React.useEffect(() => {
     loadStatements();
   }, [loadStatements]);
+
+  const handleInspectStatement = async (stmt) => {
+    setLoadingDetailId(stmt.id);
+    try {
+      const detail = await statementService.detail(stmt.id);
+      const txs = detail.transactions || [];
+      setInspectedStatement({
+        statement: detail,
+        debits: txs.filter((t) => t.is_debit),
+        credits: txs.filter((t) => !t.is_debit),
+      });
+    } catch (err) {
+      alert(err?.response?.data?.error || 'Failed to load statement transactions.');
+    } finally {
+      setLoadingDetailId(null);
+    }
+  };
 
   const handleDeleteStatement = async () => {
     if (!stmtToDelete) return;
@@ -485,7 +512,26 @@ function PastStatements() {
                     hour: '2-digit', minute: '2-digit',
                   })}
                 </td>
-                <td style={{ textAlign: 'center' }}>
+                <td style={{ textAlign: 'center', whiteSpace: 'nowrap' }}>
+                  <button
+                    type="button"
+                    onClick={() => handleInspectStatement(stmt)}
+                    disabled={loadingDetailId === stmt.id}
+                    title="View & manage Debits / Credits"
+                    style={{
+                      background: 'rgba(99, 102, 241, 0.14)',
+                      border: '1px solid rgba(99, 102, 241, 0.35)',
+                      color: '#a5b4fc',
+                      cursor: 'pointer',
+                      fontSize: '0.75rem',
+                      fontWeight: 600,
+                      padding: '0.3rem 0.6rem',
+                      borderRadius: '6px',
+                      marginRight: '0.4rem',
+                    }}
+                  >
+                    {loadingDetailId === stmt.id ? 'Loading…' : 'Debits / Credits'}
+                  </button>
                   <button
                     type="button"
                     onClick={() => setStmtToDelete(stmt)}
@@ -532,6 +578,16 @@ function PastStatements() {
         }
         isLoading={isDeleting}
       />
+
+      {inspectedStatement && (
+        <ParsedStatementBreakdown
+          statement={inspectedStatement.statement}
+          initialDebits={inspectedStatement.debits}
+          initialCredits={inspectedStatement.credits}
+          onClose={() => setInspectedStatement(null)}
+          onChanged={loadStatements}
+        />
+      )}
     </div>
   );
 }

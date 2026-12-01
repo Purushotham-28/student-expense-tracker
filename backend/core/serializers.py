@@ -151,7 +151,7 @@ class TransactionSerializer(serializers.ModelSerializer):
     class Meta:
         model = Transaction
         fields = [
-            'id', 'date', 'time', 'amount', 'is_debit',
+            'id', 'date', 'time', 'amount', 'is_debit', 'deduct_from_spend',
             'payee_name', 'upi_id', 'remark',
             'category', 'confidence', 'status', 'source',
             'payment_mode', 'categorization_layer',

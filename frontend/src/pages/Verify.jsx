@@ -25,8 +25,9 @@ export default function Verify() {
 
   // Active tab: 'review', 'all', 'auto', 'duplicate', 'deleted'
   const [activeTab, setActiveTab] = useState('review');
+  const [txTypeFilter, setTxTypeFilter] = useState('all'); // 'all' | 'debit' | 'credit'
   const [transactions, setTransactions] = useState([]);
-  const [counts, setCounts] = useState({ all: 0, auto: 0, verify: 0, pending: 0, duplicate: 0, deleted: 0 });
+  const [counts, setCounts] = useState({ all: 0, auto: 0, verify: 0, pending: 0, duplicate: 0, deleted: 0, debit: 0, credit: 0 });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
@@ -68,6 +69,7 @@ export default function Verify() {
 
       const data = await transactionService.list({
         status: statusParam,
+        type: txTypeFilter,
         pageSize: 150,
       });
 
@@ -93,7 +95,7 @@ export default function Verify() {
     } finally {
       setLoading(false);
     }
-  }, [activeTab]);
+  }, [activeTab, txTypeFilter]);
 
   useEffect(() => {
     fetchTransactions();
@@ -286,6 +288,40 @@ export default function Verify() {
     }));
   };
 
+  const handleRowCategoryChange = async (tx, newValue) => {
+    setConfirmingMap((prev) => ({ ...prev, [`row-${tx.id}`]: true }));
+    try {
+      const isCredit = !tx.is_debit;
+      const deductFromSpend = isCredit ? newValue !== 'Income' : false;
+      const res = await transactionService.confirm(tx.id, {
+        category: newValue,
+        applyToAll: false,
+        deductFromSpend,
+      });
+      const updated = res.transaction || {
+        ...tx,
+        category: newValue,
+        deduct_from_spend: deductFromSpend,
+        status: 'auto',
+      };
+      setTransactions((prev) => prev.map((t) => (t.id === tx.id ? updated : t)));
+      if (isCredit) {
+        showToast(
+          deductFromSpend
+            ? `➖ ₹${parseFloat(tx.amount).toFixed(2)} will be minused from "${newValue}" & overall spent.`
+            : `💰 Credit marked as Income (not minused from spent).`,
+          'success'
+        );
+      } else {
+        showToast(`✓ Updated category to "${newValue}".`, 'success');
+      }
+    } catch (err) {
+      showToast(err?.response?.data?.error || 'Failed to update category.', 'error');
+    } finally {
+      setConfirmingMap((prev) => ({ ...prev, [`row-${tx.id}`]: false }));
+    }
+  };
+
   const reviewNeededCount = (counts.pending || 0) + (counts.verify || 0);
 
   return (
@@ -457,6 +493,30 @@ export default function Verify() {
             style={{ color: activeTab === 'deleted' ? '#f87171' : undefined }}
           >
             🗑️ Recently Deleted ({counts.deleted || 0})
+          </button>
+        </div>
+
+        <div className="type-filter-group" id="tx-type-filter-group">
+          <button
+            type="button"
+            className={`type-filter-btn ${txTypeFilter === 'all' ? 'active' : ''}`}
+            onClick={() => setTxTypeFilter('all')}
+          >
+            All Types
+          </button>
+          <button
+            type="button"
+            className={`type-filter-btn ${txTypeFilter === 'debit' ? 'active' : ''}`}
+            onClick={() => setTxTypeFilter('debit')}
+          >
+            📉 Debits ({counts.debit || 0})
+          </button>
+          <button
+            type="button"
+            className={`type-filter-btn ${txTypeFilter === 'credit' ? 'active' : ''}`}
+            onClick={() => setTxTypeFilter('credit')}
+          >
+            📈 Credits ({counts.credit || 0})
           </button>
         </div>
 
@@ -838,9 +898,49 @@ export default function Verify() {
                       </span>
                     </td>
                     <td>
-                      <span className="tx-category-badge">
-                        {tx.category || 'Uncategorized'}
-                      </span>
+                      {activeTab === 'deleted' ? (
+                        <span className="tx-category-badge">
+                          {tx.category || 'Uncategorized'}
+                        </span>
+                      ) : tx.is_debit ? (
+                        <select
+                          className="verify-cat-select"
+                          value={CATEGORIES.some((c) => c.name === tx.category) ? tx.category : 'Other'}
+                          disabled={!!confirmingMap[`row-${tx.id}`]}
+                          onChange={(e) => handleRowCategoryChange(tx, e.target.value)}
+                          aria-label="Debit category"
+                        >
+                          {CATEGORIES.map((c) => (
+                            <option key={c.name} value={c.name}>
+                              {c.icon} {c.name}
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
+                          <select
+                            className="verify-cat-select"
+                            value={!tx.deduct_from_spend ? 'Income' : (tx.category || 'Other')}
+                            disabled={!!confirmingMap[`row-${tx.id}`]}
+                            onChange={(e) => handleRowCategoryChange(tx, e.target.value)}
+                            aria-label="Credit category or spend offset"
+                          >
+                            <option value="Income">💰 Income (Inflow)</option>
+                            <optgroup label="Minus from Spent">
+                              {CATEGORIES.map((c) => (
+                                <option key={c.name} value={c.name}>
+                                  ➖ Minus from {c.name}
+                                </option>
+                              ))}
+                            </optgroup>
+                          </select>
+                          {tx.deduct_from_spend && (
+                            <span style={{ fontSize: '0.7rem', color: '#38bdf8', fontWeight: 600 }}>
+                              Minused from {tx.category}
+                            </span>
+                          )}
+                        </div>
+                      )}
                     </td>
                     <td>
                       <span className="tx-source-pill">

@@ -142,6 +142,12 @@ def get_category_breakdown_for_month(
             date__gte=start_of_month,
             date__lte=end_of_month,
         )
+        month_offset_credits = all_user_txs.filter(
+            is_debit=False,
+            deduct_from_spend=True,
+            date__gte=start_of_month,
+            date__lte=end_of_month,
+        )
         month_label = f"All Months ({target_year})"
         month_key = f"{target_year}-all"
     else:
@@ -170,32 +176,44 @@ def get_category_breakdown_for_month(
             date__gte=start_of_month,
             date__lte=effective_end,
         )
+        month_offset_credits = all_user_txs.filter(
+            is_debit=False,
+            deduct_from_spend=True,
+            date__gte=start_of_month,
+            date__lte=effective_end,
+        )
         month_name = calendar.month_name[target_month]
         month_label = f"{month_name} {target_year}"
         month_key = f"{target_year:04d}-{target_month:02d}"
 
-    total_spent_month = float(month_txs.aggregate(s=Sum('amount'))['s'] or 0.0)
+    gross_spent_month = float(month_txs.aggregate(s=Sum('amount'))['s'] or 0.0)
+    offset_credits_month = float(month_offset_credits.aggregate(s=Sum('amount'))['s'] or 0.0)
+    total_spent_month = round(max(0.0, gross_spent_month - offset_credits_month), 2)
     remaining_budget = max(0.0, effective_budget_limit - total_spent_month)
     percent_budget_used = round((total_spent_month / effective_budget_limit * 100), 1) if effective_budget_limit > 0 else 0.0
 
     daily_burn_rate_month = round(total_spent_month / max(1, days_passed), 2)
     daily_budget_allowance = round(remaining_budget / max(1, days_remaining), 2) if days_remaining > 0 else 0.0
 
-    # Aggregate by category
+    # Aggregate by category (debits minus credits marked deduct_from_spend)
     category_totals = {}
     for tx in month_txs:
         cat = tx.category or 'Other'
         category_totals[cat] = category_totals.get(cat, 0.0) + float(tx.amount)
+    for tx in month_offset_credits:
+        cat = tx.category or 'Other'
+        category_totals[cat] = category_totals.get(cat, 0.0) - float(tx.amount)
 
     category_breakdown = []
     budget_alerts = []
+    positive_cat_total = sum(max(0.0, category_totals.get(cat, 0.0)) for cat in CATEGORIES)
 
     for cat in CATEGORIES:
-        spent = round(category_totals.get(cat, 0.0), 2)
+        spent = round(max(0.0, category_totals.get(cat, 0.0)), 2)
         share_weight = CATEGORY_BENCHMARK_SHARES.get(cat, 0.05)
         cat_budget = round(monthly_budget_limit * share_weight, 2)
         share_percent_used = round((spent / cat_budget * 100), 1) if cat_budget > 0 else 0.0
-        pct_of_total_spend = round((spent / total_spent_month * 100), 1) if total_spent_month > 0 else 0.0
+        pct_of_total_spend = round((spent / positive_cat_total * 100), 1) if positive_cat_total > 0 else 0.0
 
         meta = CATEGORY_METADATA.get(cat, {'icon': '🏷️', 'color': '#64748b'})
 

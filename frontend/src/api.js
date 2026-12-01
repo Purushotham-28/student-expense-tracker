@@ -255,9 +255,10 @@ export const transactionService = {
    * List transactions with status filter ('verify', 'pending', 'auto', 'duplicate', 'deleted', 'all')
    * and pagination.
    */
-  async list({ status = 'all', page = 1, pageSize = 50 } = {}) {
+  async list({ status = 'all', type = 'all', page = 1, pageSize = 50 } = {}) {
     const params = new URLSearchParams();
     if (status) params.append('status', status);
+    if (type && type !== 'all') params.append('type', type);
     if (page) params.append('page', page);
     if (pageSize) params.append('page_size', pageSize);
     const response = await api.get(`transactions/?${params.toString()}`);
@@ -267,11 +268,15 @@ export const transactionService = {
   /**
    * Confirm category for a transaction and upsert PayeeMapping.
    */
-  async confirm(id, { category, applyToAll = true }) {
-    const response = await api.post(`transactions/${id}/confirm/`, {
+  async confirm(id, { category, applyToAll = true, deductFromSpend }) {
+    const payload = {
       category,
       apply_to_all: applyToAll,
-    });
+    };
+    if (deductFromSpend !== undefined) {
+      payload.deduct_from_spend = deductFromSpend;
+    }
+    const response = await api.post(`transactions/${id}/confirm/`, payload);
     return response.data;
   },
 

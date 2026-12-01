@@ -178,6 +178,42 @@
   box-shadow: 0 2px 8px rgba(99, 102, 241, 0.35);
 }
 
+.type-filter-group {
+  display: flex;
+  gap: 0.35rem;
+  background: rgba(15, 23, 42, 0.55);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  padding: 0.25rem;
+  border-radius: 0.5rem;
+}
+
+.type-filter-btn {
+  padding: 0.35rem 0.7rem;
+  border-radius: 0.38rem;
+  font-size: 0.78rem;
+  font-weight: 600;
+  background: transparent;
+  color: #94a3b8;
+  border: none;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.type-filter-btn.active {
+  background: rgba(99, 102, 241, 0.25);
+  color: #e0e7ff;
+}
+
+.verify-cat-select {
+  background: rgba(15, 23, 42, 0.75);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  color: #f8fafc;
+  padding: 0.32rem 0.5rem;
+  border-radius: 6px;
+  font-size: 0.78rem;
+  max-width: 195px;
+}
+
 .search-box {
   display: flex;
   align-items: center;

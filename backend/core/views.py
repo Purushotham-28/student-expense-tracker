@@ -1,3 +1,4 @@
+from django.db.models import Sum
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.decorators import api_view, permission_classes, parser_classes
@@ -157,20 +158,32 @@ def upload_statement(request):
             'statement_id': stmt.pk,
         }, status=status.HTTP_422_UNPROCESSABLE_ENTITY)
 
-    auto_count = stmt.transactions.filter(status=Transaction.ParseStatus.AUTO, is_deleted=False).count()
-    verify_count = stmt.transactions.filter(status=Transaction.ParseStatus.VERIFY, is_deleted=False).count()
-    pending_count = stmt.transactions.filter(status=Transaction.ParseStatus.PENDING, is_deleted=False).count()
+    active_txs = stmt.transactions.filter(is_deleted=False)
+    auto_count = active_txs.filter(status=Transaction.ParseStatus.AUTO).count()
+    verify_count = active_txs.filter(status=Transaction.ParseStatus.VERIFY).count()
+    pending_count = active_txs.filter(status=Transaction.ParseStatus.PENDING).count()
     duplicate_count = stmt.duplicate_count
+
+    debit_txs = active_txs.filter(is_debit=True).order_by('date', 'id')
+    credit_txs = active_txs.filter(is_debit=False).order_by('date', 'id')
+    debit_total = float(debit_txs.aggregate(s=Sum('amount'))['s'] or 0.0)
+    credit_total = float(credit_txs.aggregate(s=Sum('amount'))['s'] or 0.0)
 
     return Response({
         'message': f'Successfully parsed {stmt.transaction_count} transaction(s)' + (f' ({duplicate_count} duplicate(s) flagged).' if duplicate_count else '.'),
         'statement': StatementSummarySerializer(stmt).data,
+        'debits': TransactionSerializer(debit_txs, many=True).data,
+        'credits': TransactionSerializer(credit_txs, many=True).data,
         'summary': {
             'total_transactions': stmt.transaction_count,
             'duplicate_count': duplicate_count,
             'auto_count': auto_count,
             'verify_count': verify_count,
             'pending_count': pending_count,
+            'debit_count': debit_txs.count(),
+            'credit_count': credit_txs.count(),
+            'total_debit_amount': round(debit_total, 2),
+            'total_credit_amount': round(credit_total, 2),
             'date_from': str(stmt.date_from) if stmt.date_from else None,
             'date_to':   str(stmt.date_to)   if stmt.date_to   else None,
             'bank_format': stmt.bank_format,
@@ -371,6 +384,7 @@ def list_transactions_view(request):
     Soft-deleted transactions are filtered out by default unless status=deleted.
     """
     status_filter = request.query_params.get('status', 'all').lower().strip()
+    tx_type = request.query_params.get('type', 'all').lower().strip()
     active_user_txs = Transaction.objects.filter(user=request.user, is_deleted=False)
     deleted_user_txs = Transaction.objects.filter(user=request.user, is_deleted=True)
 
@@ -382,6 +396,8 @@ def list_transactions_view(request):
         'pending': active_user_txs.filter(status=Transaction.ParseStatus.PENDING).count(),
         'duplicate': active_user_txs.filter(is_duplicate=True).count(),
         'deleted': deleted_user_txs.count(),
+        'debit': active_user_txs.filter(is_debit=True).count(),
+        'credit': active_user_txs.filter(is_debit=False).count(),
     }
 
     # Apply status filter
@@ -397,6 +413,11 @@ def list_transactions_view(request):
             queryset = queryset.order_by('-date', '-id')
     else:
         queryset = active_user_txs.order_by('-date', '-id')
+
+    if tx_type == 'debit':
+        queryset = queryset.filter(is_debit=True)
+    elif tx_type == 'credit':
+        queryset = queryset.filter(is_debit=False)
 
     # Pagination
     try:
@@ -603,7 +624,8 @@ def confirm_transaction_view(request, pk):
         return Response({'error': 'Transaction not found.'}, status=status.HTTP_404_NOT_FOUND)
 
     category = request.data.get('category')
-    if not category or category not in CATEGORIES:
+    is_credit_income = (not tx.is_debit and category == 'Income')
+    if not category or (category not in CATEGORIES and not is_credit_income):
         return Response(
             {'error': f"Valid category is required. Must be one of: {CATEGORIES}"},
             status=status.HTTP_400_BAD_REQUEST,
@@ -613,16 +635,29 @@ def confirm_transaction_view(request, pk):
     if isinstance(apply_to_all, str):
         apply_to_all = apply_to_all.lower() in ('true', '1', 'yes')
 
+    deduct_raw = request.data.get('deduct_from_spend')
+    if tx.is_debit:
+        deduct_from_spend = False
+    elif is_credit_income:
+        deduct_from_spend = False
+    elif deduct_raw is None:
+        deduct_from_spend = True
+    elif isinstance(deduct_raw, str):
+        deduct_from_spend = deduct_raw.lower() in ('true', '1', 'yes')
+    else:
+        deduct_from_spend = bool(deduct_raw)
+
     # 1 — Update current transaction
     tx.category = category
     tx.confidence = 1.0
     tx.status = Transaction.ParseStatus.AUTO
-    tx.save(update_fields=['category', 'confidence', 'status'])
+    tx.deduct_from_spend = deduct_from_spend
+    tx.save(update_fields=['category', 'confidence', 'status', 'deduct_from_spend'])
 
-    # 2 — Upsert PayeeMapping
+    # 2 — Upsert PayeeMapping (only for debit expense transactions)
     payee_key = normalize_payee(tx.payee_name, tx.upi_id)
     mapping = None
-    if payee_key:
+    if tx.is_debit and payee_key and category in CATEGORIES:
         mapping, created = PayeeMapping.objects.get_or_create(
             user=request.user,
             payee_key=payee_key,
@@ -633,9 +668,9 @@ def confirm_transaction_view(request, pk):
             mapping.times_confirmed += 1
             mapping.save(update_fields=['category', 'times_confirmed', 'updated_at'])
 
-    # 3 — Re-apply to other 'verify' or 'pending' transactions for this user
+    # 3 — Re-apply to other 'verify' or 'pending' debit transactions for this user
     updated_others_count = 0
-    if apply_to_all and payee_key:
+    if tx.is_debit and apply_to_all and payee_key:
         pending_or_verify = Transaction.objects.filter(
             user=request.user,
             status__in=[Transaction.ParseStatus.VERIFY, Transaction.ParseStatus.PENDING],

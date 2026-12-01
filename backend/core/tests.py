@@ -1232,6 +1232,92 @@ class FinancialHealthScoreTests(TestCase):
         self.assertIsInstance(res.data["tips"], list)
         self.assertGreaterEqual(len(res.data["tips"]), 2)
 
+    def test_health_score_changes_per_month_based_on_spending_and_savings(self):
+        """
+        GET /api/planning/health-score?month=...&year=... dynamically reflects each
+        month's actual spending, credits/savings, empty months, and 'all' aggregate.
+        """
+        # Month 1: August 2026 — High savings (credits 20,000, steady spend 10,000 <= budget 12,000)
+        Transaction.objects.create(
+            statement=self.statement, user=self.user,
+            date=date(2026, 8, 1), amount=Decimal("20000.00"), is_debit=False,
+            category=ExpenseCategory.OTHER,
+        )
+        for day in (2, 9, 16, 23):
+            Transaction.objects.create(
+                statement=self.statement, user=self.user,
+                date=date(2026, 8, day), amount=Decimal("2500.00"), is_debit=True,
+                category=ExpenseCategory.FOOD,
+            )
+
+        # Month 2: September 2026 — Low savings & overspend (credits 14,000, lumpy spend 13,500 > budget 12,000)
+        Transaction.objects.create(
+            statement=self.statement, user=self.user,
+            date=date(2026, 9, 1), amount=Decimal("14000.00"), is_debit=False,
+            category=ExpenseCategory.OTHER,
+        )
+        Transaction.objects.create(
+            statement=self.statement, user=self.user,
+            date=date(2026, 9, 5), amount=Decimal("12000.00"), is_debit=True,
+            category=ExpenseCategory.RENT_HOSTEL,
+        )
+        Transaction.objects.create(
+            statement=self.statement, user=self.user,
+            date=date(2026, 9, 20), amount=Decimal("1500.00"), is_debit=True,
+            category=ExpenseCategory.FOOD,
+        )
+
+        # Month 3: October 2026 — Credits only (15,000), zero debits -> 100% saved, no fake 75% spend
+        Transaction.objects.create(
+            statement=self.statement, user=self.user,
+            date=date(2026, 10, 1), amount=Decimal("15000.00"), is_debit=False,
+            category=ExpenseCategory.OTHER,
+        )
+
+        res_aug = self.client.get("/api/planning/health-score/", {"month": 8, "year": 2026})
+        res_sep = self.client.get("/api/planning/health-score/", {"month": 9, "year": 2026})
+        res_oct = self.client.get("/api/planning/health-score/", {"month": 10, "year": 2026})
+        res_empty = self.client.get("/api/planning/health-score/", {"month": 1, "year": 2025})
+        res_all = self.client.get("/api/planning/health-score/", {"month": "all", "year": 2026})
+
+        self.assertEqual(res_aug.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_sep.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_oct.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_empty.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_all.status_code, status.HTTP_200_OK)
+
+        # Aug: 100.0 score, 10,000 spend, 10,000 saved
+        self.assertTrue(res_aug.data["has_data"])
+        self.assertEqual(res_aug.data["total_score"], 100.0)
+        self.assertEqual(res_aug.data["components"]["savings_rate"]["saved_amount"], 10000.0)
+        self.assertEqual(res_aug.data["components"]["budget_adherence"]["spend"], 10000.0)
+
+        # Sep: much lower score, 13,500 spend, 500 saved
+        self.assertTrue(res_sep.data["has_data"])
+        self.assertLess(res_sep.data["total_score"], res_aug.data["total_score"])
+        self.assertEqual(res_sep.data["components"]["savings_rate"]["saved_amount"], 500.0)
+        self.assertEqual(res_sep.data["components"]["budget_adherence"]["spend"], 13500.0)
+
+        # Oct: 0 spend, 15,000 saved (not simulated 0.75 * budget)
+        self.assertTrue(res_oct.data["has_data"])
+        self.assertEqual(res_oct.data["total_score"], 100.0)
+        self.assertEqual(res_oct.data["components"]["budget_adherence"]["spend"], 0.0)
+        self.assertEqual(res_oct.data["components"]["savings_rate"]["saved_amount"], 15000.0)
+
+        # Empty month (Jan 2025): has_data=False, zeroed score & spend
+        self.assertFalse(res_empty.data["has_data"])
+        self.assertEqual(res_empty.data["total_score"], 0.0)
+        self.assertEqual(res_empty.data["status"], "No Data")
+        self.assertEqual(res_empty.data["components"]["budget_adherence"]["spend"], 0.0)
+
+        # All 2026 aggregate: income 49,000, spend 23,500, saved 25,500
+        self.assertTrue(res_all.data["has_data"])
+        self.assertTrue(res_all.data["is_all_months"])
+        self.assertEqual(res_all.data["month_key"], "2026-all")
+        self.assertEqual(res_all.data["components"]["savings_rate"]["income"], 49000.0)
+        self.assertEqual(res_all.data["components"]["budget_adherence"]["spend"], 23500.0)
+        self.assertEqual(res_all.data["components"]["savings_rate"]["saved_amount"], 25500.0)
+
 
 from .services.chat_service import execute_chat_tool, process_chat_message, CLAUDE_TOOLS  # noqa: E402
 
@@ -1502,4 +1588,101 @@ class UnifiedDashboardSummaryTests(TestCase):
         self.assertTrue(len(exceeded) > 0)
         self.assertEqual(exceeded[0]['level'], 100)
         self.assertEqual(exceeded[0]['severity'], 'danger')
+
+
+class StatementDebitCreditSplitTests(TestCase):
+    """
+    Tests for Debit/Credit split on statement parsing, debit removal,
+    credit category offset (minusing from overall & category spent),
+    and type filtering on /api/transactions/.
+    """
+
+    def setUp(self):
+        self.client = APIClient()
+        self.user = User.objects.create_user(
+            username='student_dc_split',
+            password='testpassword123',
+            email='dcsplit@campus.edu',
+        )
+        UserProfile.objects.create(
+            user=self.user,
+            college_roll_number='ROLL-DCSPLIT',
+            monthly_budget_limit=Decimal('10000.00'),
+            monthly_income=Decimal('20000.00'),
+        )
+        self.client.force_authenticate(user=self.user)
+
+    def test_upload_splits_debits_and_credits_and_supports_removal_and_offset(self):
+        csv_content = (
+            "Date,Description,Debit,Credit,Balance\n"
+            "2026-08-05,Swiggy Order,800.00,,19200.00\n"
+            "2026-08-06,Self Transfer ATM,2000.00,,17200.00\n"
+            "2026-08-07,Friend Payback UPI,,300.00,17500.00\n"
+            "2026-08-01,Monthly Allowance,,20000.00,20000.00\n"
+        ).encode('utf-8')
+        csv_file = SimpleUploadedFile('aug_split.csv', csv_content, content_type='text/csv')
+
+        upload_res = self.client.post('/api/statements/upload/', {'file': csv_file}, format='multipart')
+        self.assertEqual(upload_res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(upload_res.data['summary']['debit_count'], 2)
+        self.assertEqual(upload_res.data['summary']['credit_count'], 2)
+        self.assertEqual(upload_res.data['summary']['total_debit_amount'], 2800.0)
+        self.assertEqual(upload_res.data['summary']['total_credit_amount'], 20300.0)
+        self.assertEqual(len(upload_res.data['debits']), 2)
+        self.assertEqual(len(upload_res.data['credits']), 2)
+
+        # Credits default to Income and deduct_from_spend=False
+        for cr in upload_res.data['credits']:
+            self.assertEqual(cr['category'], 'Income')
+            self.assertFalse(cr['deduct_from_spend'])
+
+        debits_by_amt = {float(d['amount']): d for d in upload_res.data['debits']}
+        credits_by_amt = {float(c['amount']): c for c in upload_res.data['credits']}
+
+        # Initially August overall spent = 800 + 2000 = 2800
+        bd_res = self.client.get('/api/dashboard/category-breakdown/', {'month': 8, 'year': 2026})
+        self.assertEqual(bd_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(bd_res.data['total_spent_month'], 2800.0)
+
+        # 1) Remove the 2000.00 unwanted debit
+        del_res = self.client.delete(f"/api/transactions/{debits_by_amt[2000.0]['id']}/")
+        self.assertEqual(del_res.status_code, status.HTTP_200_OK)
+
+        bd_after_del = self.client.get('/api/dashboard/category-breakdown/', {'month': 8, 'year': 2026})
+        self.assertEqual(bd_after_del.data['total_spent_month'], 800.0)
+
+        # 2) Assign Food category to the 300.00 credit to minus it from Food & overall spent
+        confirm_res = self.client.post(
+            f"/api/transactions/{credits_by_amt[300.0]['id']}/confirm/",
+            {'category': 'Food', 'deduct_from_spend': True, 'apply_to_all': False},
+            format='json',
+        )
+        self.assertEqual(confirm_res.status_code, status.HTTP_200_OK)
+        self.assertTrue(confirm_res.data['transaction']['deduct_from_spend'])
+        self.assertEqual(confirm_res.data['transaction']['category'], 'Food')
+
+        # Ensure 800 debit is categorized as Food first, then verify Food net spend = 500
+        self.client.post(
+            f"/api/transactions/{debits_by_amt[800.0]['id']}/confirm/",
+            {'category': 'Food', 'apply_to_all': False},
+            format='json',
+        )
+
+        bd_after_offset = self.client.get('/api/dashboard/category-breakdown/', {'month': 8, 'year': 2026})
+        self.assertEqual(bd_after_offset.data['total_spent_month'], 500.0)
+        cats = {c['category']: c for c in bd_after_offset.data['category_breakdown']}
+        self.assertEqual(cats['Food']['spent'], 500.0)
+
+        # Health score reflects 500 net spend and 20,000 income (excluding 300 offset credit)
+        hs_res = self.client.get('/api/planning/health-score/', {'month': 8, 'year': 2026})
+        self.assertEqual(hs_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(hs_res.data['components']['budget_adherence']['spend'], 500.0)
+        self.assertEqual(hs_res.data['components']['savings_rate']['income'], 20000.0)
+
+        # Filter /api/transactions by type=debit and type=credit
+        tx_debit = self.client.get('/api/transactions/', {'type': 'debit'})
+        tx_credit = self.client.get('/api/transactions/', {'type': 'credit'})
+        self.assertEqual(tx_debit.data['count'], 1)
+        self.assertEqual(tx_credit.data['count'], 2)
+
 

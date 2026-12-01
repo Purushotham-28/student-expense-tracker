@@ -237,31 +237,99 @@ def _generate_health_tips(
     return unique_tips[:3]
 
 
+def _empty_month_health_score(
+    month: Any,
+    year: Optional[int],
+    month_key: str,
+    month_label: str,
+    is_current: bool,
+    is_all_months: bool,
+    budget_limit: float,
+) -> Dict[str, Any]:
+    """
+    Returns a clean zeroed response when a selected month/period has no
+    recorded spending or income transactions yet.
+    """
+    return {
+        "has_data": False,
+        "total_score": 0.0,
+        "grade": "—",
+        "status": "No Data",
+        "summary": f"No spending or income transactions recorded for {month_label}.",
+        "components": {
+            "savings_rate": {
+                "score": 0.0,
+                "max_score": 40.0,
+                "percentage": 0.0,
+                "actual_rate": 0.0,
+                "income": 0.0,
+                "spend": 0.0,
+                "saved_amount": 0.0,
+            },
+            "budget_adherence": {
+                "score": 0.0,
+                "max_score": 30.0,
+                "percentage": 0.0,
+                "budget_limit": round(budget_limit, 2),
+                "spend": 0.0,
+                "is_within_budget": True,
+                "overspend_amount": 0.0,
+            },
+            "spending_volatility": {
+                "score": 0.0,
+                "max_score": 30.0,
+                "percentage": 0.0,
+                "coefficient_of_variation": 0.0,
+                "standard_deviation": 0.0,
+                "mean_weekly_spend": 0.0,
+                "weekly_spends": [0.0, 0.0, 0.0, 0.0],
+            },
+        },
+        "tips": [
+            f"No transactions found for {month_label}.",
+            "Log expenses or upload a bank/UPI statement for this month to calculate your monthly financial health score.",
+        ],
+        "month": month,
+        "year": year,
+        "month_key": month_key,
+        "month_label": month_label,
+        "is_current_month": is_current,
+        "is_all_months": is_all_months,
+    }
+
+
 def get_user_financial_health_score(
     user: User,
-    year: Optional[int] = None,
-    month: Optional[int] = None,
+    year: Optional[Any] = None,
+    month: Optional[Any] = None,
 ) -> Dict[str, Any]:
     """
     Computes Financial Health Score for a registered User using their specified month's
-    (or current month's) spending, income, profile budget limit, and 4-week expenditure distribution.
+    (or current month's, or 'all' aggregate) actual spending, income/savings, profile
+    budget limit, and expenditure distribution.
     """
     import calendar
     profile = getattr(user, "profile", None)
     today = date.today()
 
-    target_year = today.year
-    target_month = today.month
+    is_all_months = (
+        month is not None
+        and str(month).strip().lower() in ("all", "all-months", "total")
+    )
 
-    if year is not None:
+    parsed_year: Optional[int] = None
+    if year is not None and str(year).strip().lower() != "all":
         try:
             y = int(year)
             if 2000 <= y <= 2100:
-                target_year = y
+                parsed_year = y
         except (ValueError, TypeError):
             pass
 
-    if month is not None:
+    target_year = parsed_year if parsed_year is not None else today.year
+    target_month = today.month
+
+    if not is_all_months and month is not None:
         try:
             m = int(month)
             if 1 <= m <= 12:
@@ -269,64 +337,104 @@ def get_user_financial_health_score(
         except (ValueError, TypeError):
             pass
 
-    is_current = (target_year == today.year and target_month == today.month)
-    start_of_month = date(target_year, target_month, 1)
-    _, days_in_month = calendar.monthrange(target_year, target_month)
-    end_of_month = date(target_year, target_month, days_in_month)
-
-    # 1. Monthly Income (credits in that month, or profile income)
-    credits_sum = Transaction.objects.filter(
+    base_qs = Transaction.objects.filter(
         user=user,
-        is_debit=False,
         is_deleted=False,
         is_duplicate=False,
-        date__gte=start_of_month,
-        date__lte=end_of_month,
-    ).aggregate(s=Sum("amount"))["s"]
-    credits_month = float(credits_sum or 0.0)
+    )
+
+    if is_all_months:
+        is_current = False
+        if parsed_year is not None:
+            start_d = date(parsed_year, 1, 1)
+            end_d = date(parsed_year, 12, 31)
+            base_qs = base_qs.filter(date__gte=start_d, date__lte=end_d)
+            month_key = f"{parsed_year:04d}-all"
+            month_label = f"All Months ({parsed_year})"
+        else:
+            month_key = "all"
+            month_label = "All Months (Overall)"
+    else:
+        is_current = (target_year == today.year and target_month == today.month)
+        start_of_month = date(target_year, target_month, 1)
+        _, days_in_month = calendar.monthrange(target_year, target_month)
+        end_of_month = date(target_year, target_month, days_in_month)
+        base_qs = base_qs.filter(date__gte=start_of_month, date__lte=end_of_month)
+        month_key = f"{target_year:04d}-{target_month:02d}"
+        month_label = f"{calendar.month_name[target_month]} {target_year}"
+
+    credits_qs = base_qs.filter(is_debit=False, deduct_from_spend=False)
+    offset_credits_qs = base_qs.filter(is_debit=False, deduct_from_spend=True)
+    debits_qs = base_qs.filter(is_debit=True)
+
+    credits_total = float(credits_qs.aggregate(s=Sum("amount"))["s"] or 0.0)
+    gross_spend = float(debits_qs.aggregate(s=Sum("amount"))["s"] or 0.0)
+    offset_total = float(offset_credits_qs.aggregate(s=Sum("amount"))["s"] or 0.0)
+    total_spend = max(0.0, gross_spend - offset_total)
+    has_data = debits_qs.exists() or base_qs.filter(is_debit=False).exists()
 
     profile_income = float(profile.monthly_income or 0.0) if profile else 0.0
     profile_budget = float(profile.monthly_budget_limit or 0.0) if profile else 0.0
 
-    if credits_month > 0.0:
-        income = credits_month
-    elif profile_income > 0.0:
-        income = profile_income
-    elif profile_budget > 0.0:
-        income = profile_budget
+    if is_all_months:
+        distinct_months = {
+            (d.year, d.month)
+            for d in base_qs.filter(date__isnull=False).values_list("date", flat=True)
+            if d is not None
+        }
+        active_months = max(1, len(distinct_months))
     else:
-        income = 12000.0  # reasonable student baseline
+        active_months = 1
 
-    # 2. Budget Limit
-    budget_limit = profile_budget if profile_budget > 0.0 else income
+    # 1. Income for the period (prefer actual credits in that period, else profile income)
+    if credits_total > 0.0:
+        income = credits_total
+    elif profile_income > 0.0:
+        income = profile_income * active_months
+    elif profile_budget > 0.0:
+        income = profile_budget * active_months
+    else:
+        income = 12000.0 * active_months
 
-    # 3. Monthly Spend & 4-Week Distribution
-    debits_qs = Transaction.objects.filter(
-        user=user,
-        is_debit=True,
-        is_deleted=False,
-        is_duplicate=False,
-        date__gte=start_of_month,
-        date__lte=end_of_month,
-    )
-    total_spend = float(debits_qs.aggregate(s=Sum("amount"))["s"] or 0.0)
+    # 2. Budget Limit for the period
+    budget_limit = (profile_budget * active_months) if profile_budget > 0.0 else income
 
-    # Split into 4 weekly buckets (days 1-7, 8-14, 15-21, 22-end)
-    weekly_spends = [0.0, 0.0, 0.0, 0.0]
-    for tx in debits_qs:
-        if tx.date:
-            day_num = tx.date.day
-            week_idx = min(3, max(0, (day_num - 1) // 7))
-            weekly_spends[week_idx] += float(tx.amount or 0.0)
+    if not has_data:
+        return _empty_month_health_score(
+            month="all" if is_all_months else target_month,
+            year=parsed_year if is_all_months else target_year,
+            month_key=month_key,
+            month_label=month_label,
+            is_current=is_current,
+            is_all_months=is_all_months,
+            budget_limit=budget_limit,
+        )
 
-    # Cold-start fallback if user has no debits in this month
-    if total_spend == 0.0:
-        if profile_budget > 0.0:
-            simulated_spend = profile_budget * 0.75
-            weekly_spends = [simulated_spend / 4.0] * 4
-            total_spend = simulated_spend
-        else:
-            weekly_spends = [0.0, 0.0, 0.0, 0.0]
+    # 3. Spending Distribution for Volatility Component
+    if is_all_months and active_months > 1:
+        monthly_totals: Dict[Tuple[int, int], float] = {k: 0.0 for k in distinct_months}
+        for tx in debits_qs:
+            if tx.date:
+                key = (tx.date.year, tx.date.month)
+                monthly_totals[key] = monthly_totals.get(key, 0.0) + float(tx.amount or 0.0)
+        for tx in offset_credits_qs:
+            if tx.date:
+                key = (tx.date.year, tx.date.month)
+                monthly_totals[key] = monthly_totals.get(key, 0.0) - float(tx.amount or 0.0)
+        weekly_spends = [max(0.0, monthly_totals[k]) for k in sorted(monthly_totals.keys())] or [0.0]
+    else:
+        # Split into 4 weekly buckets (days 1-7, 8-14, 15-21, 22-end)
+        weekly_spends = [0.0, 0.0, 0.0, 0.0]
+        for tx in debits_qs:
+            if tx.date:
+                day_num = tx.date.day
+                week_idx = min(3, max(0, (day_num - 1) // 7))
+                weekly_spends[week_idx] += float(tx.amount or 0.0)
+        for tx in offset_credits_qs:
+            if tx.date:
+                day_num = tx.date.day
+                week_idx = min(3, max(0, (day_num - 1) // 7))
+                weekly_spends[week_idx] = max(0.0, weekly_spends[week_idx] - float(tx.amount or 0.0))
 
     res = calculate_financial_health_score(
         income=income,
@@ -334,8 +442,11 @@ def get_user_financial_health_score(
         budget_limit=budget_limit,
         weekly_spends=weekly_spends,
     )
-    res["month"] = target_month
-    res["year"] = target_year
-    res["month_label"] = f"{calendar.month_name[target_month]} {target_year}"
+    res["has_data"] = True
+    res["month"] = "all" if is_all_months else target_month
+    res["year"] = parsed_year if is_all_months else target_year
+    res["month_key"] = month_key
+    res["month_label"] = month_label
     res["is_current_month"] = is_current
+    res["is_all_months"] = is_all_months
     return res
