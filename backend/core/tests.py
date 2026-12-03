@@ -526,6 +526,39 @@ class HybridCategorizationEngineTests(TestCase):
         output = out.getvalue()
         self.assertIn("Successfully trained", output)
         self.assertIn("categorizer_model.joblib", output)
+        self.assertIn("from CSV", output)
+
+    def test_csv_training_dataset_and_ml_predictions(self):
+        """
+        CSV fixture loads cleanly (normalizing Groceries -> Groceries/Shopping,
+        Others -> Other) and the trained ML classifier accurately predicts CSV merchants.
+        """
+        import pandas as pd
+        from .services.categorization_service import (
+            load_csv_training_dataset,
+            get_or_load_model,
+        )
+
+        csv_df = load_csv_training_dataset()
+        self.assertGreaterEqual(len(csv_df), 900)
+        self.assertIn(ExpenseCategory.GROCERIES_SHOPPING, set(csv_df["category"]))
+        self.assertIn(ExpenseCategory.OTHER, set(csv_df["category"]))
+
+        model = get_or_load_model()
+        samples = [
+            ("Coding Ninjas", ExpenseCategory.ACADEMICS),
+            ("Savaari Cabs", ExpenseCategory.TRAVEL),
+            ("Vijetha Supermarket", ExpenseCategory.GROCERIES_SHOPPING),
+            ("TSSPDCL Power Bill", ExpenseCategory.UTILITIES),
+            ("Behrouz Biryani", ExpenseCategory.FOOD),
+            ("Miraj Cinemas", ExpenseCategory.ENTERTAINMENT),
+            ("Pencil Mart", ExpenseCategory.STATIONERY),
+            ("Personal UPI", ExpenseCategory.OTHER),
+        ]
+        for payee, expected in samples:
+            feats = extract_features({"payee_name": payee, "amount": 250.0})
+            pred = str(model.predict(pd.DataFrame([feats]))[0])
+            self.assertEqual(pred, expected, f"Expected {expected} for {payee}, got {pred}")
 
     # ── API Endpoints Tests ────────────────────────────────────────────────
 
@@ -1015,14 +1048,26 @@ class GoalPlannerTests(TestCase):
         self.assertEqual(detail_res.status_code, status.HTTP_200_OK)
         self.assertEqual(detail_res.data["id"], goal_id)
 
-        # 4. Update Goal (PATCH)
+        # 4. Update Goal (PATCH) including saved_so_far
         patch_res = self.client.patch(
             f"/api/goals/{goal_id}/",
-            {"name": "GATE Exam Fee"},
+            {"name": "GATE Exam Fee", "saved_so_far": 3500.00},
             format="json",
         )
         self.assertEqual(patch_res.status_code, status.HTTP_200_OK)
         self.assertEqual(patch_res.data["name"], "GATE Exam Fee")
+        self.assertEqual(float(patch_res.data["saved_so_far"]), 3500.0)
+        self.assertEqual(patch_res.data["status"], Goal.Status.DONE)
+
+        # Reducing saved_so_far below target reverts status back to active
+        revert_res = self.client.patch(
+            f"/api/goals/{goal_id}/",
+            {"saved_so_far": 1200.00},
+            format="json",
+        )
+        self.assertEqual(revert_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(float(revert_res.data["saved_so_far"]), 1200.0)
+        self.assertEqual(revert_res.data["status"], Goal.Status.ACTIVE)
 
         # 5. Delete Goal
         del_res = self.client.delete(f"/api/goals/{goal_id}/")

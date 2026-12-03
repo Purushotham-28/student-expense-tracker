@@ -125,20 +125,42 @@ export default function Runway() {
   };
 
   const handleResetSliders = () => {
-    const reset = {
-      Food: 0,
-      Entertainment: 0,
-      Subscriptions: 0,
-      'Groceries/Shopping': 0,
-      Travel: 0,
-      'Friend/Split': 0,
-      Academics: 0,
-      'Rent/Hostel': 0,
-      Other: 0,
-    };
+    const reset = CATEGORIES_LIST.reduce((acc, c) => {
+      acc[c.name] = 0;
+      return acc;
+    }, {});
     setAdjustments(reset);
     setWhatIfData(null);
   };
+
+  // Baseline 30-day forecasted total spend for instant slider reduction feedback
+  const baseline30dTotal = useMemo(() => {
+    if (!baselineData?.forecast_series) return 0;
+    return baselineData.forecast_series.reduce(
+      (sum, pt) => sum + (Number(pt.forecast) || 0),
+      0
+    );
+  }, [baselineData]);
+
+  // Live aggregate cut % and money reduced while dragging sliders
+  const liveSavingsEstimate = useMemo(() => {
+    let totalFactor = 0;
+    const perCategory = {};
+    CATEGORIES_LIST.forEach((cat) => {
+      const pct = adjustments[cat.name] || 0;
+      const rawShare = baselineData?.category_shares?.[cat.name] || 0;
+      const effectiveShare = rawShare > 0 ? rawShare : 0.15;
+      const factor = effectiveShare * (pct / 100);
+      totalFactor += factor;
+      perCategory[cat.name] = Math.round(baseline30dTotal * factor);
+    });
+    const clampedFactor = Math.min(0.9, Math.max(0, totalFactor));
+    return {
+      perCategory,
+      totalMoney: Math.round(baseline30dTotal * clampedFactor),
+      totalPercent: Math.round(clampedFactor * 1000) / 10,
+    };
+  }, [adjustments, baselineData, baseline30dTotal]);
 
   // Combine chart series (baseline forecast trajectory vs what-if trajectory)
   const chartData = useMemo(() => {
@@ -173,12 +195,17 @@ export default function Runway() {
     ? whatIfData.adjusted_runway_days
     : baselineData?.runway_days;
   const daysSaved = whatIfData?.days_saved || 0;
-  const moneySaved = whatIfData?.money_saved_30d || 0;
+  const hasAnyCut = Object.values(adjustments).some((v) => v > 0);
+  const moneySaved = hasAnyCut
+    ? (simulating || !whatIfData ? liveSavingsEstimate.totalMoney : whatIfData.money_saved_30d)
+    : 0;
   const burnRate = whatIfData
     ? whatIfData.adjusted_daily_burn
     : baselineData?.daily_burn_rate || 0;
 
-  const totalAdjustedPercent = whatIfData?.total_reduction_percent || 0;
+  const totalAdjustedPercent = hasAnyCut
+    ? (simulating || !whatIfData ? liveSavingsEstimate.totalPercent : whatIfData.total_reduction_percent)
+    : 0;
 
   return (
     <div className="runway-page">
@@ -278,12 +305,17 @@ export default function Runway() {
             <span className="metric-icon">✨</span>
             <span className="metric-label">What-If Savings</span>
           </div>
-          <div className="metric-value" style={{ color: daysSaved > 0 ? '#34d399' : '#94a3b8' }}>
-            {moneySaved > 0 ? `+₹${moneySaved.toFixed(0)}` : '₹0'}
+          <div className="metric-value" style={{ color: moneySaved > 0 ? '#34d399' : '#94a3b8' }}>
+            {moneySaved > 0 ? `−₹${Math.round(moneySaved).toLocaleString()}` : '₹0'}
+            {totalAdjustedPercent > 0 && (
+              <span className="unit-label" style={{ color: '#34d399', marginLeft: '0.4rem' }}>
+                (-{totalAdjustedPercent}%)
+              </span>
+            )}
           </div>
           <span className="metric-hint">
             {totalAdjustedPercent > 0
-              ? `${totalAdjustedPercent}% cut across targeted categories`
+              ? `${totalAdjustedPercent}% overall spending reduced (₹${Math.round(moneySaved).toLocaleString()} / 30d)`
               : 'Adjust sliders to simulate cuts'}
           </span>
         </div>
@@ -449,21 +481,24 @@ export default function Runway() {
           </div>
 
           {/* Outcome banner */}
-          {daysSaved > 0 ? (
+          {hasAnyCut ? (
             <div className="whatif-outcome-banner banner-success">
               <span className="outcome-icon">🎉</span>
               <div>
-                <strong className="outcome-title">+{daysSaved} Extra Days of Runway!</strong>
+                <strong className="outcome-title">
+                  {daysSaved > 0
+                    ? `+${daysSaved} Extra Days of Runway!`
+                    : `−₹${Math.round(moneySaved).toLocaleString()} Reduced (-${totalAdjustedPercent}%)`}
+                </strong>
                 <p className="outcome-text">
-                  You’ll save ₹{moneySaved.toFixed(0)} over the next month, pushing your depletion
-                  date to{' '}
-                  <strong>
-                    {new Date(activeRunwayDate).toLocaleDateString('en-IN', {
-                      day: 'numeric',
-                      month: 'short',
-                    })}
-                  </strong>
-                  .
+                  Cutting <strong>{totalAdjustedPercent}%</strong> overall spending saves{' '}
+                  <strong>₹{Math.round(moneySaved).toLocaleString()}</strong> over 30 days
+                  {activeRunwayDate
+                    ? `, pushing depletion to ${new Date(activeRunwayDate).toLocaleDateString('en-IN', {
+                        day: 'numeric',
+                        month: 'short',
+                      })}.`
+                    : '.'}
                 </p>
               </div>
             </div>
@@ -483,6 +518,7 @@ export default function Runway() {
           <div className="sliders-list">
             {CATEGORIES_LIST.map((cat) => {
               const val = adjustments[cat.name] || 0;
+              const reducedAmt = liveSavingsEstimate.perCategory[cat.name] || 0;
               const sharePercent =
                 baselineData?.category_shares?.[cat.name] !== undefined
                   ? (baselineData.category_shares[cat.name] * 100).toFixed(0)
@@ -502,7 +538,7 @@ export default function Runway() {
                       className={`reduction-badge ${val > 0 ? 'badge-active' : ''}`}
                       style={{ color: val > 0 ? cat.color : '#94a3b8' }}
                     >
-                      {val > 0 ? `-${val}%` : '0%'}
+                      {val > 0 ? `-${val}% (−₹${reducedAmt.toLocaleString()})` : '0% (₹0)'}
                     </span>
                   </div>
 
@@ -521,8 +557,10 @@ export default function Runway() {
                     id={`slider-${cat.name.replace(/[^a-z0-9]/gi, '-')}`}
                   />
                   <div className="slider-limits">
-                    <span>No cut</span>
-                    <span>Max -{cat.maxReduce}%</span>
+                    <span>No cut (₹0)</span>
+                    <span style={{ color: val > 0 ? '#34d399' : undefined, fontWeight: val > 0 ? 600 : 400 }}>
+                      {val > 0 ? `Reduced ₹${reducedAmt.toLocaleString()} / 30d` : `Max -${cat.maxReduce}%`}
+                    </span>
                   </div>
                 </div>
               );

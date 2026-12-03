@@ -407,6 +407,28 @@
   color: #34d399;
 }
 
+.goal-saved-edit-trigger {
+  background: transparent;
+  border: none;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  cursor: pointer;
+  border-radius: 6px;
+  transition: opacity 0.15s ease;
+}
+
+.goal-saved-edit-trigger:hover .goal-saved-pencil {
+  opacity: 1;
+}
+
+.goal-saved-pencil {
+  font-size: 0.85rem;
+  opacity: 0.65;
+  transition: opacity 0.15s ease;
+}
+
 .goal-target-val {
   font-size: 1.3rem;
   font-weight: 700;
@@ -516,15 +538,24 @@
   border-radius: 10px;
 }
 
+.btn-card-edit,
 .btn-card-cut,
 .btn-card-delete {
   background: rgba(255, 255, 255, 0.05);
   border: 1px solid rgba(255, 255, 255, 0.1);
+  color: #e2e8f0;
   padding: 0.65rem 0.75rem;
   border-radius: 10px;
-  font-size: 0.95rem;
+  font-size: 0.88rem;
+  font-weight: 600;
   cursor: pointer;
   transition: all 0.2s ease;
+}
+
+.btn-card-edit:hover {
+  background: rgba(16, 185, 129, 0.2);
+  border-color: #10b981;
+  color: #ffffff;
 }
 
 .btn-card-cut:hover {

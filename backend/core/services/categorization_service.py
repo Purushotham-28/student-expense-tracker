@@ -31,6 +31,7 @@ from sklearn.pipeline import Pipeline
 from sklearn.compose import ColumnTransformer
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
+from sklearn.linear_model import LogisticRegression
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.calibration import CalibratedClassifierCV
 from rapidfuzz import fuzz
@@ -43,12 +44,42 @@ logger = logging.getLogger(__name__)
 # Canonical model path
 MODEL_DIR = os.path.join(settings.BASE_DIR, "ml_models")
 MODEL_PATH = os.path.join(MODEL_DIR, "categorizer_model.joblib")
+DEFAULT_TRAINING_CSV_PATH = os.path.join(
+    os.path.dirname(__file__), "..", "fixtures", "upi_training_data.csv"
+)
 
 # In-memory cached pipeline
 _CACHED_MODEL: Optional[Pipeline] = None
 
 # List of all categories
 CATEGORIES: List[str] = [c.value for c in ExpenseCategory]
+
+# Category aliases for external CSV training files
+CSV_CATEGORY_ALIASES: Dict[str, str] = {
+    "food": ExpenseCategory.FOOD,
+    "travel": ExpenseCategory.TRAVEL,
+    "groceries": ExpenseCategory.GROCERIES_SHOPPING,
+    "groceries/shopping": ExpenseCategory.GROCERIES_SHOPPING,
+    "shopping": ExpenseCategory.GROCERIES_SHOPPING,
+    "subscriptions": ExpenseCategory.SUBSCRIPTIONS,
+    "rent/hostel": ExpenseCategory.RENT_HOSTEL,
+    "rent": ExpenseCategory.RENT_HOSTEL,
+    "hostel": ExpenseCategory.RENT_HOSTEL,
+    "academics": ExpenseCategory.ACADEMICS,
+    "stationery": ExpenseCategory.STATIONERY,
+    "utilities": ExpenseCategory.UTILITIES,
+    "friend/split": ExpenseCategory.FRIEND_SPLIT,
+    "entertainment": ExpenseCategory.ENTERTAINMENT,
+    "other": ExpenseCategory.OTHER,
+    "others": ExpenseCategory.OTHER,
+}
+
+# Shared neutral amount / schedule templates so CSV training focuses on merchant text
+_NEUTRAL_NUMERIC_PROFILES: List[Tuple[float, int, int, int]] = [
+    (150.0, 14, 0, 1),
+    (350.0, 11, 2, 1),
+    (850.0, 19, 4, 2),
+]
 
 # In-memory cached merchant keywords
 _MERCHANT_KEYWORDS_CACHE: Optional[List[Dict[str, Any]]] = None
@@ -797,23 +828,97 @@ def generate_synthetic_dataset() -> pd.DataFrame:
 # ML Model Pipeline & Training
 # ---------------------------------------------------------------------------
 
+def normalize_training_category(raw_category: str) -> Optional[str]:
+    """Maps CSV category labels (e.g. 'Groceries', 'Others') to canonical ExpenseCategory values."""
+    if raw_category is None:
+        return None
+    key = str(raw_category).strip().lower()
+    if not key:
+        return None
+    if key in CSV_CATEGORY_ALIASES:
+        return CSV_CATEGORY_ALIASES[key]
+    for cat in CATEGORIES:
+        if cat.lower() == key:
+            return cat
+    return None
+
+
+def load_csv_training_dataset(
+    csv_path: Optional[str] = None,
+    augment_variations: int = 3,
+) -> pd.DataFrame:
+    """
+    Loads a labeled UPI merchant CSV (columns: upi_name, category) into the
+    feature DataFrame schema expected by `build_model_pipeline()`.
+    Normalizes category names (e.g. 'Groceries' -> 'Groceries/Shopping', 'Others' -> 'Other')
+    and generates varied numeric context rows so the classifier focuses on merchant text.
+    """
+    target_csv = csv_path or DEFAULT_TRAINING_CSV_PATH
+    if not target_csv or not os.path.exists(target_csv):
+        return pd.DataFrame(columns=[
+            "amount", "amount_bucket", "hour_of_day", "day_of_week",
+            "payee_frequency", "text", "category",
+        ])
+
+    raw_df = pd.read_csv(target_csv, encoding="utf-8-sig")
+    raw_df.columns = [str(c).strip().lower() for c in raw_df.columns]
+
+    name_col = next((c for c in ("upi_name", "payee_name", "merchant", "text", "name") if c in raw_df.columns), None)
+    cat_col = next((c for c in ("category", "label") if c in raw_df.columns), None)
+    if not name_col or not cat_col:
+        raise ValueError(f"CSV {target_csv} must contain 'upi_name' (or 'payee_name') and 'category' columns.")
+
+    rows: List[Dict[str, Any]] = []
+    variations = max(1, min(3, int(augment_variations)))
+
+    for _, item in raw_df.iterrows():
+        upi_name = str(item.get(name_col, "") or "").strip()
+        canonical_cat = normalize_training_category(item.get(cat_col))
+        if not upi_name or not canonical_cat:
+            continue
+
+        for amt, hr, dow, freq in _NEUTRAL_NUMERIC_PROFILES[:variations]:
+            rows.append({
+                "amount": amt,
+                "amount_bucket": get_amount_bucket(amt),
+                "hour_of_day": hr,
+                "day_of_week": dow,
+                "payee_frequency": freq,
+                "text": upi_name,
+                "category": canonical_cat,
+            })
+
+    return pd.DataFrame(rows)
+
+
 def build_model_pipeline() -> Pipeline:
     """
-    Constructs the feature transformation and calibrated classifier pipeline.
+    Constructs the feature transformation and classifier pipeline.
     Uses:
-      - TfidfVectorizer for token features from text (remark/UPI ID/payee)
+      - Word & character-ngram TfidfVectorizer for merchant/UPI/remark text
       - OneHotEncoder for amount_bucket
       - StandardScaler for numeric features (amount, hour, day, frequency)
-      - CalibratedClassifierCV wrapping RandomForestClassifier
+      - Balanced LogisticRegression for fast, calibrated multi-class prediction
     """
     preprocessor = ColumnTransformer(
         transformers=[
             (
-                "text",
+                "text_word",
                 TfidfVectorizer(
-                    max_features=250,
+                    max_features=3000,
                     ngram_range=(1, 2),
+                    sublinear_tf=True,
                     token_pattern=r"(?u)\b\w+\b",
+                ),
+                "text",
+            ),
+            (
+                "text_char",
+                TfidfVectorizer(
+                    analyzer="char_wb",
+                    ngram_range=(3, 5),
+                    max_features=3500,
+                    sublinear_tf=True,
                 ),
                 "text",
             ),
@@ -827,24 +932,26 @@ def build_model_pipeline() -> Pipeline:
                 StandardScaler(),
                 ["amount", "hour_of_day", "day_of_week", "payee_frequency"],
             ),
-        ]
+        ],
+        transformer_weights={
+            "text_word": 2.0,
+            "text_char": 1.5,
+            "cat": 0.4,
+            "num": 0.3,
+        },
     )
 
-    base_rf = RandomForestClassifier(
-        n_estimators=100,
-        random_state=42,
+    classifier = LogisticRegression(
+        C=6.0,
+        max_iter=1000,
         class_weight="balanced",
-    )
-
-    calibrated_classifier = CalibratedClassifierCV(
-        estimator=base_rf,
-        cv=3,
+        random_state=42,
     )
 
     pipeline = Pipeline(
         steps=[
             ("preprocessor", preprocessor),
-            ("classifier", calibrated_classifier),
+            ("classifier", classifier),
         ]
     )
     return pipeline
@@ -853,16 +960,25 @@ def build_model_pipeline() -> Pipeline:
 def train_model(
     df: Optional[pd.DataFrame] = None,
     save_path: Optional[str] = None,
+    include_csv: bool = True,
+    csv_path: Optional[str] = None,
 ) -> Tuple[Pipeline, Dict[str, Any]]:
     """
-    Trains the hybrid classifier on the given DataFrame (or synthetic dataset).
+    Trains the hybrid classifier on the given DataFrame (or synthetic dataset + CSV fixture).
     Saves artifact to `save_path` (defaults to MODEL_PATH).
     Returns (fitted_pipeline, metrics_dict).
     """
     global _CACHED_MODEL
 
+    csv_samples = 0
     if df is None or df.empty:
-        df = generate_synthetic_dataset()
+        synth_df = generate_synthetic_dataset()
+        if include_csv:
+            csv_df = load_csv_training_dataset(csv_path=csv_path)
+            csv_samples = len(csv_df)
+            df = pd.concat([synth_df, csv_df], ignore_index=True) if not csv_df.empty else synth_df
+        else:
+            df = synth_df
 
     feature_cols = [
         "amount",
@@ -887,6 +1003,7 @@ def train_model(
 
     metrics = {
         "samples_trained": len(df),
+        "csv_samples": csv_samples,
         "categories_count": len(y.unique()),
         "categories": list(y.unique()),
         "saved_to": target_path,

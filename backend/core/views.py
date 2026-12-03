@@ -851,8 +851,13 @@ def goal_detail_view(request, pk):
     serializer = GoalSerializer(goal, data=request.data, partial=partial)
     if serializer.is_valid():
         updated_goal = serializer.save()
-        if float(updated_goal.saved_so_far) >= float(updated_goal.target_amount):
-            updated_goal.status = Goal.Status.DONE
+        new_status = (
+            Goal.Status.DONE
+            if float(updated_goal.saved_so_far) >= float(updated_goal.target_amount)
+            else Goal.Status.ACTIVE
+        )
+        if updated_goal.status != new_status:
+            updated_goal.status = new_status
             updated_goal.save(update_fields=['status'])
         return Response(GoalSerializer(updated_goal).data, status=status.HTTP_200_OK)
     return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)

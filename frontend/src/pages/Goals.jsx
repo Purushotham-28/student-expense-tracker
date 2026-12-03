@@ -32,6 +32,16 @@ export default function Goals() {
   const [contributeSubmitting, setContributeSubmitting] = useState(false);
   const [celebrationMessage, setCelebrationMessage] = useState(null);
 
+  // Edit Goal / Update Saved So Far modal state
+  const [editGoal, setEditGoal] = useState(null);
+  const [editForm, setEditForm] = useState({
+    name: '',
+    target_amount: '',
+    saved_so_far: '0',
+    deadline: '',
+  });
+  const [editSubmitting, setEditSubmitting] = useState(false);
+
   // New goal form state
   const defaultDeadline = new Date(Date.now() + 60 * 24 * 60 * 60 * 1000)
     .toISOString()
@@ -162,6 +172,79 @@ export default function Goals() {
       alert('Error logging contribution: ' + (err.response?.data?.error || err.message));
     } finally {
       setContributeSubmitting(false);
+    }
+  };
+
+  // Open Edit / Update Saved So Far modal
+  const handleOpenEditGoal = (goal) => {
+    setEditGoal(goal);
+    setEditForm({
+      name: goal.name || '',
+      target_amount: String(goal.target_amount ?? ''),
+      saved_so_far: String(goal.saved_so_far ?? '0'),
+      deadline: goal.deadline || defaultDeadline,
+    });
+  };
+
+  // Live weekly target preview for edit goal form
+  const getEditPreviewWeeklyTarget = () => {
+    const target = parseFloat(editForm.target_amount || 0);
+    const saved = parseFloat(editForm.saved_so_far || 0);
+    const remaining = Math.max(0, target - saved);
+    if (!editForm.deadline || remaining <= 0) return 0;
+    const diffDays = Math.max(
+      1,
+      Math.ceil((new Date(editForm.deadline) - new Date()) / (1000 * 60 * 60 * 24))
+    );
+    const weeks = Math.max(1, diffDays / 7);
+    return Math.round(remaining / weeks);
+  };
+
+  // Update Goal & Saved So Far submit
+  const handleEditGoalSubmit = async (e) => {
+    e.preventDefault();
+    if (!editGoal || !editForm.name.trim() || !editForm.target_amount) return;
+
+    const savedVal = parseFloat(editForm.saved_so_far === '' ? 0 : editForm.saved_so_far);
+    const targetVal = parseFloat(editForm.target_amount);
+    if (isNaN(savedVal) || savedVal < 0) {
+      alert('Saved so far cannot be negative.');
+      return;
+    }
+    if (isNaN(targetVal) || targetVal <= 0) {
+      alert('Target amount must be greater than 0.');
+      return;
+    }
+
+    try {
+      setEditSubmitting(true);
+      const wasDone = editGoal.status === 'done';
+      const updated = await goalsService.updateGoal(editGoal.id, {
+        name: editForm.name.trim(),
+        target_amount: targetVal,
+        saved_so_far: savedVal,
+        deadline: editForm.deadline,
+      });
+
+      if (!wasDone && updated.status === 'done') {
+        setCelebrationMessage(
+          `🎉 Congratulations! You achieved your goal '${updated.name}'!`
+        );
+        setTimeout(() => setCelebrationMessage(null), 7000);
+      }
+
+      setEditGoal(null);
+      await fetchGoals();
+    } catch (err) {
+      console.error('Failed to update goal:', err);
+      const detail =
+        err.response?.data?.saved_so_far?.[0] ||
+        err.response?.data?.target_amount?.[0] ||
+        err.response?.data?.error ||
+        err.message;
+      alert('Error updating goal: ' + detail);
+    } finally {
+      setEditSubmitting(false);
     }
   };
 
@@ -418,8 +501,17 @@ export default function Goals() {
 
                 <div className="goal-amounts-row">
                   <div>
-                    <span className="goal-amount-label">Saved</span>
-                    <span className="goal-saved-val">₹{Number(goal.saved_so_far).toLocaleString()}</span>
+                    <span className="goal-amount-label">Saved So Far</span>
+                    <button
+                      type="button"
+                      className="goal-saved-edit-trigger"
+                      onClick={() => handleOpenEditGoal(goal)}
+                      title="Click to update saved amount"
+                      id={`btn-inline-edit-saved-${goal.id}`}
+                    >
+                      <span className="goal-saved-val">₹{Number(goal.saved_so_far).toLocaleString()}</span>
+                      <span className="goal-saved-pencil">✏️</span>
+                    </button>
                   </div>
                   <div className="text-right">
                     <span className="goal-amount-label">Target</span>
@@ -467,6 +559,16 @@ export default function Goals() {
                   ) : (
                     <div className="badge-achieved">🎉 Achieved!</div>
                   )}
+
+                  <button
+                    type="button"
+                    className="btn-card-edit"
+                    title="Update saved amount or goal details"
+                    onClick={() => handleOpenEditGoal(goal)}
+                    id={`btn-edit-${goal.id}`}
+                  >
+                    ✏️ Update
+                  </button>
 
                   <button
                     type="button"
@@ -548,8 +650,8 @@ export default function Goals() {
                   <label>Target Amount (₹)</label>
                   <input
                     type="number"
-                    min="100"
-                    step="50"
+                    min="0.01"
+                    step="any"
                     placeholder="e.g. 50000"
                     value={newGoal.target_amount}
                     onChange={(e) => setNewGoal({ ...newGoal, target_amount: e.target.value })}
@@ -563,7 +665,7 @@ export default function Goals() {
                   <input
                     type="number"
                     min="0"
-                    step="50"
+                    step="any"
                     placeholder="0"
                     value={newGoal.saved_so_far}
                     onChange={(e) => setNewGoal({ ...newGoal, saved_so_far: e.target.value })}
@@ -664,8 +766,8 @@ export default function Goals() {
                 <label>Deposit Amount (₹)</label>
                 <input
                   type="number"
-                  min="10"
-                  step="10"
+                  min="0.01"
+                  step="any"
                   placeholder="Enter amount"
                   value={contributeAmount}
                   onChange={(e) => setContributeAmount(e.target.value)}
@@ -690,6 +792,112 @@ export default function Goals() {
                   id="btn-confirm-contribute"
                 >
                   {contributeSubmitting ? 'Recording...' : 'Confirm Deposit'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* EDIT GOAL / UPDATE SAVED SO FAR MODAL */}
+      {editGoal && (
+        <div className="modal-backdrop" onClick={() => setEditGoal(null)}>
+          <div
+            className="modal-card modal-large animate-slide-up"
+            onClick={(e) => e.stopPropagation()}
+            id="edit-goal-modal"
+          >
+            <div className="modal-header">
+              <h2>Update Saved So Far & Goal</h2>
+              <button
+                type="button"
+                className="btn-close-modal"
+                onClick={() => setEditGoal(null)}
+              >
+                ✕
+              </button>
+            </div>
+
+            <form onSubmit={handleEditGoalSubmit} className="goal-form">
+              <div className="form-group">
+                <label>Saved So Far (₹)</label>
+                <input
+                  type="number"
+                  min="0"
+                  step="any"
+                  placeholder="0"
+                  value={editForm.saved_so_far}
+                  onChange={(e) => setEditForm({ ...editForm, saved_so_far: e.target.value })}
+                  required
+                  autoFocus
+                  id="input-edit-goal-saved"
+                />
+              </div>
+
+              <div className="form-group">
+                <label>Goal Name</label>
+                <input
+                  type="text"
+                  value={editForm.name}
+                  onChange={(e) => setEditForm({ ...editForm, name: e.target.value })}
+                  required
+                  id="input-edit-goal-name"
+                />
+              </div>
+
+              <div className="form-row">
+                <div className="form-group">
+                  <label>Target Amount (₹)</label>
+                  <input
+                    type="number"
+                    min="0.01"
+                    step="any"
+                    value={editForm.target_amount}
+                    onChange={(e) => setEditForm({ ...editForm, target_amount: e.target.value })}
+                    required
+                    id="input-edit-goal-target"
+                  />
+                </div>
+
+                <div className="form-group">
+                  <label>Target Deadline</label>
+                  <input
+                    type="date"
+                    value={editForm.deadline}
+                    onChange={(e) => setEditForm({ ...editForm, deadline: e.target.value })}
+                    required
+                    id="input-edit-goal-deadline"
+                  />
+                </div>
+              </div>
+
+              {editForm.target_amount && editForm.deadline && (
+                <div className="target-preview-box">
+                  <span className="preview-label">Updated Adaptive Weekly Target:</span>
+                  <span className="preview-rate">
+                    ₹{getEditPreviewWeeklyTarget().toLocaleString()}/week
+                  </span>
+                  <span className="preview-note">
+                    (Status automatically updates to Completed if Saved &ge; Target, or Active otherwise)
+                  </span>
+                </div>
+              )}
+
+              <div className="modal-actions">
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  onClick={() => setEditGoal(null)}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="btn-primary"
+                  disabled={editSubmitting}
+                  id="btn-save-edit-goal"
+                >
+                  {editSubmitting ? 'Saving...' : 'Save Changes'}
                 </button>
               </div>
             </form>
