@@ -1,17 +1,31 @@
+# Core Django & REST API
 Django>=5.0.0
 djangorestframework>=3.14.0
 djangorestframework-simplejwt>=5.3.0
 django-cors-headers>=4.3.0
 django-environ>=0.11.0
-mysqlclient>=2.2.0
-pymysql>=1.1.0
-cryptography>=42.0.0
 sqlparse>=0.5.0
 asgiref>=3.9.0
+cryptography>=42.0.0
+
+# Statement Parsing & PDF / Excel Handling
 pdfplumber>=0.11.0
-pandas>=2.2.0
 openpyxl>=3.1.0
+reportlab>=4.0.0
+fpdf2>=2.7.0
+
+# ML Categorization, Fuzzy Matching & Forecasting
+numpy>=1.26.0
+pandas>=2.2.0
+scipy>=1.12.0
 scikit-learn>=1.4.0
 joblib>=1.3.0
 statsmodels>=0.14.0
+RapidFuzz>=3.0.0
+
+# AI Copilot
 anthropic>=0.20.0
+
+# Optional MySQL drivers (uncomment only if using MySQL instead of default SQLite):
+# mysqlclient>=2.2.0
+# PyMySQL>=1.1.0

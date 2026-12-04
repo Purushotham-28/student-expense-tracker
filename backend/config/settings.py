@@ -74,16 +74,22 @@ TEMPLATES = [
 
 WSGI_APPLICATION = 'config.wsgi.application'
 
-# Database configuration: support DATABASE_URL or individual DB_* variables with sqlite fallback
-if env.str('DATABASE_URL', default=''):
+# Database configuration:
+#   1. DATABASE_URL if set
+#   2. MySQL only if DB_ENGINE is explicitly set to a mysql backend
+#   3. Default: SQLite at BASE_DIR / 'db.sqlite3'
+_database_url = env.str('DATABASE_URL', default='').strip()
+_db_engine = env.str('DB_ENGINE', default='').strip()
+
+if _database_url:
     DATABASES = {
         'default': env.db('DATABASE_URL')
     }
-elif env.str('DB_NAME', default=''):
+elif 'mysql' in _db_engine.lower():
     DATABASES = {
         'default': {
-            'ENGINE': env.str('DB_ENGINE', default='django.db.backends.mysql'),
-            'NAME': env.str('DB_NAME'),
+            'ENGINE': _db_engine,
+            'NAME': env.str('DB_NAME', default='student_expense_tracker'),
             'USER': env.str('DB_USER', default='root'),
             'PASSWORD': env.str('DB_PASSWORD', default=''),
             'HOST': env.str('DB_HOST', default='127.0.0.1'),
@@ -100,6 +106,15 @@ else:
             'NAME': BASE_DIR / 'db.sqlite3',
         }
     }
+
+_active_db = DATABASES['default']
+_engine_short = str(_active_db.get('ENGINE', '')).rsplit('.', 1)[-1]
+_db_target = (
+    Path(str(_active_db.get('NAME', ''))).name
+    if _engine_short == 'sqlite3'
+    else f"{_active_db.get('HOST', '')}:{_active_db.get('PORT', '')}/{_active_db.get('NAME', '')}".lstrip(':')
+)
+print(f"Using database: {_engine_short} ({_db_target})")
 
 # Password validation
 AUTH_PASSWORD_VALIDATORS = [

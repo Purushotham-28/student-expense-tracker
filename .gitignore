@@ -34,6 +34,8 @@ backend/venv/
 local_settings.py
 db.sqlite3
 db.sqlite3-journal
+data_backup.json
+backend/data_backup.json
 media/
 test_media/
 **/test_media/
