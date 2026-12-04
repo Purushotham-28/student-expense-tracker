@@ -447,7 +447,7 @@ def get_dashboard_summary(
             'is_exhausted': runway_info.get('is_exhausted', False),
             'daily_burn_rate': runway_info.get('daily_burn_rate'),
             'current_balance': runway_info.get('current_balance'),
-            'forecast_series': runway_info.get('forecast_series', [])[:35],
+            'forecast_series': runway_info.get('forecast_series', []),
             'method': runway_info.get('method', 'baseline'),
         },
         'goals': {

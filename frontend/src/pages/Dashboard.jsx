@@ -291,13 +291,19 @@ export default function Dashboard({ userProfile, onOpenBudgetModal }) {
     color: c.color,
   }));
 
-  // Clean runway forecast chart points (tied to current month)
-  const runwaySeries = (runway.forecast_series || []).slice(0, 30).map((pt, idx) => ({
-    day: pt.date ? pt.date.slice(5) : `Day ${idx + 1}`,
-    actual: pt.actual_spend !== null && pt.actual_spend !== undefined ? pt.actual_spend : null,
-    forecast: pt.predicted_spend !== null && pt.predicted_spend !== undefined ? pt.predicted_spend : null,
-    balance: pt.projected_balance !== null && pt.projected_balance !== undefined ? pt.projected_balance : null,
-  }));
+  // Forward cash-flow runway chart points (from today onwards)
+  const runwaySeries = (runway.forecast_series || [])
+    .filter((pt) => pt.balance_remaining !== null && pt.balance_remaining !== undefined)
+    .slice(0, 31)
+    .map((pt, idx) => ({
+      day: pt.date ? pt.date.slice(5) : `Day ${idx + 1}`,
+      fullDate: pt.date,
+      forecast: pt.forecast ?? pt.daily_spend ?? 0,
+      balance: pt.balance_remaining,
+    }));
+
+  const runwayDailyBurn = runway.daily_burn_rate ?? dailyBurn;
+  const runwayBalance = runway.current_balance ?? remaining;
 
   const activeGoals = goals.items || [];
   const goalEvaluation = goals.evaluation || {};
@@ -786,23 +792,29 @@ export default function Dashboard({ userProfile, onOpenBudgetModal }) {
                 Runway: {runway.runway_date ? `${runway.runway_date} (${runway.runway_days} days)` : 'Healthy (30+ days)'}
               </div>
               <p style={{ margin: '0.2rem 0 0 0', fontSize: '0.82rem', color: '#cbd5e1' }}>
-                At current outflow (₹{dailyBurn.toLocaleString()}/day), projected funds are mapped for semester stability.
+                Balance: <strong>₹{Number(runwayBalance).toLocaleString()}</strong> • Projected outflow:{' '}
+                <strong>₹{Number(runwayDailyBurn).toLocaleString()}/day</strong>
               </p>
             </div>
           </div>
 
           <div style={{ width: '100%', height: 230 }}>
             <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={runwaySeries} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
+              <AreaChart data={runwaySeries} margin={{ top: 10, right: 10, left: -10, bottom: 0 }}>
                 <defs>
                   <linearGradient id="runwayGradient" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor="#4f46e5" stopOpacity={0.5} />
-                    <stop offset="95%" stopColor="#4f46e5" stopOpacity={0.0} />
+                    <stop offset="5%" stopColor="#06b6d4" stopOpacity={0.45} />
+                    <stop offset="95%" stopColor="#06b6d4" stopOpacity={0.0} />
                   </linearGradient>
                 </defs>
                 <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.06)" />
                 <XAxis dataKey="day" stroke="#64748b" fontSize={11} tickLine={false} />
-                <YAxis stroke="#64748b" fontSize={11} tickLine={false} />
+                <YAxis
+                  stroke="#64748b"
+                  fontSize={11}
+                  tickLine={false}
+                  tickFormatter={(v) => `₹${v >= 1000 ? `${(v / 1000).toFixed(1)}k` : v}`}
+                />
                 <Tooltip
                   contentStyle={{
                     backgroundColor: '#1e293b',
@@ -814,12 +826,20 @@ export default function Dashboard({ userProfile, onOpenBudgetModal }) {
                 />
                 <Area
                   type="monotone"
-                  dataKey="forecast"
-                  name="Forecasted Outflow"
-                  stroke="#818cf8"
-                  strokeWidth={2}
+                  dataKey="balance"
+                  name="Projected Balance"
+                  stroke="#22d3ee"
+                  strokeWidth={2.5}
                   fillOpacity={1}
                   fill="url(#runwayGradient)"
+                />
+                <Area
+                  type="monotone"
+                  dataKey="forecast"
+                  name="Daily Outflow"
+                  stroke="#818cf8"
+                  strokeWidth={1.5}
+                  fillOpacity={0}
                 />
               </AreaChart>
             </ResponsiveContainer>

@@ -53,13 +53,16 @@ def get_user_spending_data(
     Returns:
       (daily_df, category_shares_dict, overall_daily_avg)
     """
-    cutoff = date.today() - timedelta(days=lookback_days)
+    today = date.today()
+    cutoff = today - timedelta(days=lookback_days)
     txns = Transaction.objects.filter(
         user=user,
         is_debit=True,
         is_deleted=False,
         is_duplicate=False,
         date__isnull=False,
+        date__gte=cutoff,
+        date__lte=today,
     ).order_by("date")
 
     if not txns.exists():
@@ -69,19 +72,42 @@ def get_user_spending_data(
     daily_records = []
     category_totals = {}
     total_spend = 0.0
+    min_tx_date = None
 
     for tx in txns:
         amt = float(tx.amount or 0.0)
         total_spend += amt
         cat = tx.category or ExpenseCategory.OTHER
         category_totals[cat] = category_totals.get(cat, 0.0) + amt
+        if min_tx_date is None or tx.date < min_tx_date:
+            min_tx_date = tx.date
+
+    # Subtract current-window offset credits (minused from category & total spend)
+    offset_credits = Transaction.objects.filter(
+        user=user,
+        is_debit=False,
+        deduct_from_spend=True,
+        is_deleted=False,
+        is_duplicate=False,
+        date__isnull=False,
+        date__gte=cutoff,
+        date__lte=today,
+    )
+    for cr in offset_credits:
+        amt = float(cr.amount or 0.0)
+        total_spend = max(0.0, total_spend - amt)
+        cat = cr.category or ExpenseCategory.OTHER
+        category_totals[cat] = max(0.0, category_totals.get(cat, 0.0) - amt)
 
     # Category shares (fraction of total spending)
     category_shares = {}
     if total_spend > 0:
-        for cat, c_amt in category_totals.items():
-            category_shares[cat] = round(c_amt / total_spend, 4)
-    else:
+        cat_sum = sum(max(0.0, v) for v in category_totals.values())
+        if cat_sum > 0:
+            for cat, c_amt in category_totals.items():
+                if c_amt > 0:
+                    category_shares[cat] = round(c_amt / cat_sum, 4)
+    if not category_shares:
         # Default even shares
         for cat in ExpenseCategory.values:
             category_shares[cat] = round(1.0 / len(ExpenseCategory.values), 4)
@@ -101,7 +127,8 @@ def get_user_spending_data(
     daily_df = pd.DataFrame(daily_records)
     if not daily_df.empty:
         daily_df["date"] = pd.to_datetime(daily_df["date"])
-        daily_avg = float(daily_df["amount"].mean())
+        span_days = max(1, (today - min_tx_date).days + 1) if min_tx_date else len(daily_df)
+        daily_avg = round(total_spend / span_days, 2)
     else:
         daily_avg = 0.0
 
@@ -170,12 +197,17 @@ def forecast_daily_spending(
     # 3. ARIMA model (fallback or primary if Prophet not present)
     if not forecast_values and ARIMA_AVAILABLE and distinct_days >= 14:
         try:
-            series = daily_df["amount"].values
-            order = (1, 0, 1) if distinct_days >= 20 else (1, 0, 0)
+            full_idx = pd.date_range(daily_df["date"].min(), pd.Timestamp(date.today()), freq="D")
+            series = (
+                daily_df.set_index("date")["amount"]
+                .reindex(full_idx, fill_value=0.0)
+                .values
+            )
+            order = (1, 0, 1) if len(series) >= 20 else (1, 0, 0)
             arima_model = ARIMA(series, order=order)
             fit_res = arima_model.fit()
             raw_preds = fit_res.forecast(steps=steps)
-            forecast_values = [max(10.0, round(float(v), 2)) for v in raw_preds]
+            forecast_values = [max(5.0, round(float(v), 2)) for v in raw_preds]
             method_used = "arima"
         except Exception as e:
             logger.warning("ARIMA fit failed: %s, falling back to baseline average", e)
@@ -189,10 +221,11 @@ def forecast_daily_spending(
             multiplier = 1.15 if dow in (4, 5, 6) else 0.90
             forecast_values.append(round(daily_avg * multiplier, 2))
 
-    # Historical series for charting (last 14 days of actual data)
+    # Historical series for charting (current month actuals)
     historical_points = []
     if not daily_df.empty:
-        recent_df = daily_df.tail(14)
+        month_start = pd.Timestamp(date.today().replace(day=1))
+        recent_df = daily_df[daily_df["date"] >= month_start].tail(14)
         for _, row in recent_df.iterrows():
             historical_points.append({
                 "date": row["date"].strftime("%Y-%m-%d"),
@@ -242,9 +275,9 @@ def calculate_cash_flow_runway(
         budget = float(profile.monthly_budget_limit or 0.0) if profile else 0.0
         base_fund = income if income > 0 else (budget if budget > 0 else 10000.0)
 
-        # Spending so far this month
+        # Spending so far this month (debits minus credits marked deduct_from_spend)
         today = date.today()
-        month_debits = (
+        month_debits = float(
             Transaction.objects.filter(
                 user=user,
                 is_debit=True,
@@ -255,7 +288,20 @@ def calculate_cash_flow_runway(
             ).aggregate(total=Sum("amount"))["total"]
             or 0.0
         )
-        balance = max(0.0, base_fund - float(month_debits))
+        month_offsets = float(
+            Transaction.objects.filter(
+                user=user,
+                is_debit=False,
+                deduct_from_spend=True,
+                is_deleted=False,
+                is_duplicate=False,
+                date__year=today.year,
+                date__month=today.month,
+            ).aggregate(total=Sum("amount"))["total"]
+            or 0.0
+        )
+        net_month_spend = max(0.0, month_debits - month_offsets)
+        balance = max(0.0, base_fund - net_month_spend)
 
     balance = round(balance, 2)
     starting_balance = balance
